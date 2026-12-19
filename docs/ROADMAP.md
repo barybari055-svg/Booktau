@@ -4,6 +4,8 @@ This roadmap separates the current prototype from the evidence still needed befo
 
 ## Current state
 
+The [pilot checklist](PILOT.md) covers the multi-specialist release. It includes a local demo, private guest receipts, staff-specific availability and manual holds. Booking notifications are limited to an open dashboard and manual contact.
+
 The repository contains a Next.js application using Supabase/PostgreSQL, owner sign-up and login, a dashboard, a public booking flow, a client-side availability helper, and a database-backed booking integrity layer. The project also includes JavaScript tests, a SQL integration suite, and a GitHub Actions workflow.
 
 The codebase and test documentation describe work on:
@@ -19,7 +21,7 @@ These are implementation and test-suite goals, not a guarantee of production rea
 
 **Goal:** establish a reproducible baseline before adding features.
 
-- [ ] Run `npm ci`.
+- [x] Run `npm ci`.
 - [ ] Run `npm test` and save the output.
 - [ ] Run `npm run test:sql` against a disposable local PostgreSQL database and save the output.
 - [ ] Run `npm run build` and fix any build errors.
@@ -31,10 +33,10 @@ These are implementation and test-suite goals, not a guarantee of production rea
 
 **Goal:** let a reviewer understand the product quickly and safely try the core flow.
 
-- [ ] Check the landing page at mobile and desktop widths.
+- [x] Check the landing page at mobile and desktop widths.
 - [ ] Add verified screenshots of the actual application, clearly distinguishing them from illustrative previews.
 - [ ] Deploy a stable demo only after reviewing environment variables, access controls, and privacy implications.
-- [ ] Add concise demo instructions and known limitations to the README.
+- [x] Add concise demo instructions and known limitations to the README.
 - [ ] Verify keyboard focus, contrast, form errors, loading states, and not-found behavior.
 
 ## Phase 3 — Validate the problem with real users

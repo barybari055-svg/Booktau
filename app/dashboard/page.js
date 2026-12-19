@@ -1,439 +1,1135 @@
 'use client';
-
-import { useState, useEffect } from 'react';
-import { useRouter } from 'next/navigation';
-import { createClient } from '../../lib/supabase/client';
+import { useState, useEffect, useRef } from 'react';
+import { createClient, publicIntakeReady } from '../../lib/supabase/client';
 import { createShopForOwner } from '../../lib/shop';
-import { localDateStr } from '../../lib/availability';
+import { toMinutes, addDays, isFuture, localDateStr } from '../../lib/availability';
+import { phoneNumber, validDay } from '../../lib/appointments';
+import Brand from '../brand';
 
-const supabase = createClient();
+const db = createClient();
+const week = {
+  mon: 'Понедельник',
+  tue: 'Вторник',
+  wed: 'Среда',
+  thu: 'Четверг',
+  fri: 'Пятница',
+  sat: 'Суббота',
+  sun: 'Воскресенье',
+};
+const categories = {
+  barbershop: 'Барбершоп',
+  beauty_salon: 'Салон красоты',
+  nail_studio: 'Маникюр',
+  massage_spa: 'Массаж и спа',
+  tutor: 'Обучение',
+  photographer: 'Фотография',
+  other: 'Другое',
+};
+const unwrap = ({ data, error }) => {
+  if (error || data == null) throw error || Error();
+  return data;
+};
+const money = (n) => n.toLocaleString('ru-RU') + ' ₸';
+const dateLabel = (d) =>
+  new Date(d + 'T12:00Z').toLocaleDateString('ru-KZ', {
+    timeZone: 'UTC',
+    day: 'numeric',
+    month: 'long',
+    weekday: 'short',
+  });
 
-const DAY_KEYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
-const DAY_LABELS = { mon: 'Mon', tue: 'Tue', wed: 'Wed', thu: 'Thu', fri: 'Fri', sat: 'Sat', sun: 'Sun' };
-
-function BookingRow({ booking, onCancel }) {
-  const [confirming, setConfirming] = useState(false);
+function Hours({ item, save, saving }) {
+  const [day, set] = useState(item);
+  const change = (patch) => set((old) => ({ ...old, ...patch }));
+  const input = (title, key) => (
+    <label>
+      {title}
+      <input
+        type="time"
+        required
+        aria-label={week[item.day_key] + ' ' + title}
+        value={day[key] || ''}
+        onChange={(e) => change({ [key]: e.target.value })}
+      />
+    </label>
+  );
+  const dirty = ['open_time', 'close_time', 'lunch_start', 'lunch_end', 'closed'].some(
+    (k) => item[k] !== day[k],
+  );
   return (
-    <div className="border border-line rounded-xl p-3 text-sm">
-      <div className="flex justify-between gap-2">
-        <div className="min-w-0">
-          <p className="font-medium">{booking.customer_name}</p>
-          <p className="text-ink-soft">{booking.service_name} · {booking.customer_phone}</p>
-        </div>
-        <div className="text-right font-mono shrink-0">
-          <p>{booking.booking_date}</p>
-          <p>{booking.booking_time}</p>
-        </div>
+    <form
+      className="panelLine stack"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (validDay(day)) save(day);
+      }}
+    >
+      <div className="between">
+        <b>{week[item.day_key]}</b>
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={day.closed}
+            onChange={(e) => change({ closed: e.target.checked })}
+          />
+          Выходной
+        </label>
       </div>
-      {confirming ? (
-        <div className="flex gap-2 mt-2">
-          <button onClick={onCancel} className="flex-1 bg-rust text-paper rounded-lg py-1.5 text-xs font-medium">
-            Yes, cancel
-          </button>
-          <button onClick={() => setConfirming(false)} className="flex-1 text-ink-soft text-xs">
-            Keep it
-          </button>
-        </div>
-      ) : (
-        <button onClick={() => setConfirming(true)} className="text-rust text-xs underline mt-2">
-          Cancel booking
-        </button>
+      {!day.closed && (
+        <>
+          <div className="pair">
+            {input('Начало', 'open_time')}
+            {input('Конец', 'close_time')}
+          </div>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={day.lunch_start !== null}
+              onChange={(e) =>
+                change(
+                  e.target.checked
+                    ? { lunch_start: '13:00', lunch_end: '14:00' }
+                    : { lunch_start: null, lunch_end: null },
+                )
+              }
+            />
+            Перерыв
+          </label>
+          {day.lunch_start !== null && (
+            <div className="pair">
+              {input('С', 'lunch_start')}
+              {input('До', 'lunch_end')}
+            </div>
+          )}
+        </>
       )}
-    </div>
+      {dirty &&
+        (!validDay(day) ? (
+          <p className="warning">Проверьте порядок часов. Перерыв должен быть в пределах смены.</p>
+        ) : (
+          <button className="primary" disabled={saving}>
+            Сохранить день
+          </button>
+        ))}
+    </form>
   );
 }
-
-// Shown when someone is logged in but has no shop yet — either a first sign-up
-// that never made it past the account step, or a shop-creation failure that left
-// them stuck otherwise. Fixes the dead end where /dashboard used to bounce them
-// to /signup, which rejects an already-registered email.
-function FinishSetup({ userId, onDone }) {
-  const [shopName, setShopName] = useState('');
-  const [category, setCategory] = useState('barbershop');
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
-
-  async function handleSubmit(e) {
-    e.preventDefault();
-    setError('');
-    setLoading(true);
-    const { shop, error: shopError } = await createShopForOwner({ name: shopName, category });
-    setLoading(false);
-    if (shopError) {
-      // Our SECURITY DEFINER functions raise 'code: human text' -- show
-      // just the readable part, not our internal error label.
-      const readable = shopError.message.match(/^[a-z_]+: (.+)$/)?.[1] || shopError.message;
-      setError('Could not save your shop: ' + readable);
-      return;
-    }
-    onDone(shop);
-  }
-
+function ServiceForm({ initial, save, cancel, saving }) {
   return (
-    <div className="max-w-md mx-auto p-6">
-      <h1 className="font-display text-xl font-bold mb-1">Finish setting up</h1>
-      <p className="text-ink-soft mb-6">Your account exists — just needs a shop attached to it.</p>
-      <form onSubmit={handleSubmit} className="space-y-3">
+    <form
+      className="ticket stack"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        const form = e.currentTarget;
+        const values = new FormData(form);
+        const payload = {
+          name: values.get('name').trim(),
+          price: Number(values.get('price')),
+          duration_minutes: Number(values.get('duration')),
+        };
+        if (await save(payload)) form.reset();
+      }}
+    >
+      <label>
+        Название услуги
         <input
-          type="text"
-          placeholder="Shop name"
-          value={shopName}
-          onChange={(e) => setShopName(e.target.value)}
+          name="name"
           required
-          className="border border-line rounded-lg p-3 w-full text-base bg-paper focus:outline-none focus:ring-2 focus:ring-brass/40 focus:border-brass"
+          maxLength={80}
+          defaultValue={initial?.name}
+          placeholder="Стрижка"
         />
-        <select
-          value={category}
-          onChange={(e) => setCategory(e.target.value)}
-          className="border border-line rounded-lg p-3 w-full text-base bg-paper focus:outline-none focus:ring-2 focus:ring-brass/40 focus:border-brass"
-        >
-          <option value="barbershop">Barbershop</option>
-          <option value="beauty_salon">Beauty Salon</option>
-          <option value="nail_studio">Nail Studio</option>
-          <option value="massage_spa">Massage &amp; Spa</option>
-          <option value="tutor">Tutor</option>
-          <option value="photographer">Photographer</option>
-          <option value="other">Other</option>
-        </select>
-        {error && <p className="text-rust text-sm">{error}</p>}
-        <button
-          type="submit"
-          disabled={loading}
-          className="w-full bg-ink text-paper rounded-xl py-3 font-medium hover:bg-brass-dark transition-colors disabled:opacity-30 disabled:hover:bg-ink"
-        >
-          {loading ? 'Creating…' : 'Create shop'}
+      </label>
+      <div className="pair">
+        <label>
+          Цена, ₸
+          <input
+            name="price"
+            required
+            type="number"
+            min={0}
+            max={100000000}
+            defaultValue={initial?.price}
+          />
+        </label>
+        <label>
+          Время, мин
+          <input
+            name="duration"
+            required
+            type="number"
+            min={1}
+            max={720}
+            defaultValue={initial?.duration_minutes || 30}
+          />
+        </label>
+      </div>
+      <div className="inlineBtns">
+        <button disabled={saving} className="primary">
+          {initial ? 'Сохранить' : 'Добавить услугу'}
         </button>
-      </form>
-    </div>
+        {initial && (
+          <button type="button" onClick={cancel} className="secondary">
+            Закрыть
+          </button>
+        )}
+      </div>
+    </form>
+  );
+}
+function SpecialistForm({ person, services, save, saving, cancel }) {
+  const [all, setAll] = useState(person?.service_ids == null);
+  return (
+    <form
+      className="ticket stack"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        const form = e.currentTarget;
+        const values = new FormData(form);
+        const payload = {
+          name: values.get('name').trim(),
+          active: values.has('active'),
+          service_ids: all ? null : values.getAll('services'),
+        };
+        if (await save(payload)) {
+          form.reset();
+          setAll(true);
+        }
+      }}
+    >
+      <label>
+        Имя мастера
+        <input
+          name="name"
+          required
+          maxLength={60}
+          defaultValue={person?.name}
+          placeholder="Например, Дана"
+        />
+      </label>
+      <fieldset className="stack">
+        <legend>Услуги мастера</legend>
+        <label className="check">
+          <input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} />
+          Все услуги, включая новые
+        </label>
+        {!all &&
+          services.map((s) => (
+            <label key={s.id} className="check">
+              <input
+                type="checkbox"
+                name="services"
+                value={s.id}
+                defaultChecked={person?.service_ids?.includes(s.id)}
+              />
+              {s.name}
+            </label>
+          ))}
+      </fieldset>
+      <label className="check">
+        <input type="checkbox" name="active" defaultChecked={person?.active ?? false} />
+        Принимать записи к этому мастеру
+      </label>
+      <div className="inlineBtns">
+        <button disabled={saving} className="primary">
+          {person ? 'Сохранить мастера' : 'Добавить мастера'}
+        </button>
+        {person && (
+          <button type="button" onClick={cancel} className="secondary">
+            Закрыть
+          </button>
+        )}
+      </div>
+    </form>
   );
 }
 
-export default function DashboardPage() {
-  const router = useRouter();
-  const [loading, setLoading] = useState(true);
-  const [userId, setUserId] = useState(null);
-  const [needsSetup, setNeedsSetup] = useState(false);
-  const [shop, setShop] = useState(null);
-  const [services, setServices] = useState([]);
-  const [bookings, setBookings] = useState([]);
-  const [hours, setHours] = useState([]);
-  const [blockedDates, setBlockedDates] = useState([]);
-  const [newServiceName, setNewServiceName] = useState('');
-  const [newServicePrice, setNewServicePrice] = useState('');
-  const [newServiceDuration, setNewServiceDuration] = useState('30');
-  const [newBlockedDate, setNewBlockedDate] = useState('');
-  const [origin, setOrigin] = useState('');
+function Visit({ booking: b, shop, cancel, saving }) {
+  const cancelled = Boolean(b.cancelled_at);
+  const when = dateLabel(b.booking_date) + ' в ' + b.booking_time;
+  const phone = phoneNumber(b.customer_phone);
+  const text =
+    shop.name +
+    ' · ' +
+    b.staff_name +
+    ' · ' +
+    b.service_name +
+    ', ' +
+    when +
+    '. ' +
+    (cancelled ? 'Запись отменена.' : 'Ждём вас! ' + (shop.address || ''));
+  return (
+    <article className="panelLine stack">
+      <div className="between">
+        <h3>
+          {b.booking_time} · {dateLabel(b.booking_date)}
+        </h3>
+        <strong>{cancelled ? 'Отменено' : money(b.price)}</strong>
+      </div>
+      <p>
+        Мастер · <b>{b.staff_name}</b>
+      </p>
+      <p>
+        <b>{b.customer_name}</b> · {b.service_name} · {b.duration_minutes} мин
+      </p>
+      <div className="inlineBtns">
+        {phone ? (
+          <>
+            <a className="secondary" href={'tel:' + phone}>
+              {phone}
+            </a>
+            <a
+              className="secondary"
+              href={'https://wa.me/' + phone.slice(1) + '?text=' + encodeURIComponent(text)}
+              target="_blank"
+              rel="noreferrer"
+            >
+              WhatsApp
+            </a>
+          </>
+        ) : (
+          <span>{b.customer_phone}</span>
+        )}
+        {!cancelled && isFuture(b) && (
+          <button
+            className="danger"
+            disabled={saving}
+            onClick={() => {
+              if (confirm('Отменить запись ' + when + '? Сообщите об отмене клиенту отдельно.'))
+                cancel();
+            }}
+          >
+            Отменить
+          </button>
+        )}
+      </div>
+    </article>
+  );
+}
 
-  async function loadShopData(shopData) {
-    setShop(shopData);
-    const [servicesRes, bookingsRes, hoursRes, blockedRes] = await Promise.all([
-      supabase.from('services').select('*').eq('shop_id', shopData.id),
-      supabase
-        .from('bookings')
-        .select('*')
-        .eq('shop_id', shopData.id)
-        .order('booking_date', { ascending: true })
-        .order('booking_time', { ascending: true }),
-      supabase.from('shop_hours').select('*').eq('shop_id', shopData.id),
-      supabase.from('blocked_dates').select('*').eq('shop_id', shopData.id).order('date', { ascending: true }),
-    ]);
-    setServices(servicesRes.data || []);
-    setBookings(bookingsRes.data || []);
-    setHours(hoursRes.data || []);
-    setBlockedDates(blockedRes.data || []);
-    setNeedsSetup(false);
-    setLoading(false);
+export default function Dashboard() {
+  const [user, setUser] = useState(null),
+    [shop, setShop] = useState(null),
+    [loading, setLoading] = useState(true);
+  const [team, setTeam] = useState([]),
+    [person, setPerson] = useState(''),
+    [shift, setShift] = useState(''),
+    [specialist, setSpecialist] = useState('');
+  const [hours, setHours] = useState([]),
+    [services, setServices] = useState([]),
+    [blocked, setBlocked] = useState([]);
+  const [holds, setHolds] = useState([]);
+  const [visits, setVisits] = useState([]),
+    [failed, setFailed] = useState(false),
+    [tab, setTab] = useState(0);
+  const [alert, setAlert] = useState(''),
+    [note, setNote] = useState(''),
+    [saving, setSaving] = useState(false);
+  const [filter, setFilter] = useState('upcoming'),
+    [editing, edit] = useState(''),
+    [updated, setUpdated] = useState('');
+  const lock = useRef(false),
+    generation = useRef(0),
+    last = useRef(null);
+  const url = shop ? window.location.origin + '/' + shop.slug : '';
+  // Page through busy salons without silently truncating at the API row limit.
+  async function upcoming(table, columns, id) {
+    const out = [],
+      today = localDateStr();
+    for (;;) {
+      const batch = unwrap(
+        await db
+          .from(table)
+          .select(columns)
+          .eq('shop_id', id)
+          .gte('booking_date', today)
+          .order('booking_date')
+          .order('booking_time')
+          .order('id')
+          .range(out.length, out.length + 249),
+      );
+      out.push(...batch);
+      if (batch.length < 250) return out;
+    }
   }
-
+  async function fetchVisits(id) {
+    const current = ++generation.current;
+    try {
+      const [rows, offline] = await Promise.all([
+        upcoming(
+          'bookings',
+          'id,staff_id,staff_name,booking_date,booking_time,customer_name,customer_phone,price,duration_minutes,service_name,cancelled_at',
+          id,
+        ),
+        upcoming('staff_holds', '*', id),
+      ]);
+      if (current !== generation.current) return;
+      const signature = rows.map((b) => b.id + String(b.cancelled_at)).join(',');
+      if (last.current !== null && last.current !== signature)
+        setNote('Расписание обновилось. Проверьте записи.');
+      last.current = signature;
+      setVisits(rows);
+      setHolds(offline);
+      setFailed(false);
+      setUpdated(
+        new Date().toLocaleTimeString('ru', {
+          timeZone: 'Asia/Almaty',
+          hour: '2-digit',
+          minute: '2-digit',
+        }),
+      );
+    } catch {
+      if (current === generation.current) setFailed(true);
+    }
+  }
   useEffect(() => {
-    setOrigin(window.location.origin);
-
-    async function load() {
-      const { data: { user } } = await supabase.auth.getUser();
-      if (!user) {
-        router.push('/login');
+    let current = true;
+    (async () => {
+      const { data, error } = await db.auth.getUser();
+      if (error || !data.user) {
+        window.location.replace('/login');
         return;
       }
-      setUserId(user.id);
-
-      const { data: shopData } = await supabase
+      const { data: profile, error: err } = await db
         .from('shops')
         .select('*')
-        .eq('owner_id', user.id)
+        .eq('owner_id', data.user.id)
         .maybeSingle();
-
-      if (!shopData) {
-        setNeedsSetup(true);
-        setLoading(false);
-        return;
+      if (err) throw err;
+      if (!current) return;
+      if (profile) {
+        const [h, s, d, m] = (
+          await Promise.all([
+            db.from('shop_hours').select('*').eq('shop_id', profile.id),
+            db.from('services').select('*').eq('shop_id', profile.id).order('created_at'),
+            db
+              .from('blocked_dates')
+              .select('*')
+              .eq('shop_id', profile.id)
+              .gte('date', localDateStr())
+              .order('date'),
+            db.from('staff').select('*').eq('shop_id', profile.id).order('created_at'),
+          ])
+        ).map(unwrap);
+        if (!current) return;
+        setTeam(m);
+        setShift(m[0]?.id || '');
+        setHours(h);
+        setServices(s);
+        setBlocked(d);
+        setShop(profile);
+        await fetchVisits(profile.id);
       }
-
-      await loadShopData(shopData);
-    }
-    load();
-  }, [router]);
-
-  async function addService(e) {
-    e.preventDefault();
-    if (!newServiceName.trim() || !newServicePrice) return;
-    const { data, error } = await supabase
-      .from('services')
-      .insert({
-        shop_id: shop.id,
-        name: newServiceName.trim(),
-        price: Number(newServicePrice),
-        duration_minutes: Number(newServiceDuration),
-      })
-      .select()
-      .single();
-    if (!error) {
-      setServices((prev) => [...prev, data]);
-      setNewServiceName('');
-      setNewServicePrice('');
-      setNewServiceDuration('30');
-    }
-  }
-
-  async function removeService(id) {
-    const { error } = await supabase.from('services').delete().eq('id', id);
-    if (error) return;
-    setServices((prev) => prev.filter((s) => s.id !== id));
-  }
-
-  async function cancelBooking(id) {
-    const { error } = await supabase.from('bookings').delete().eq('id', id);
-    if (error) return;
-    setBookings((prev) => prev.filter((b) => b.id !== id));
-  }
-
-  async function updateHour(dayKey, patch) {
-    const existing = hours.find((h) => h.day_key === dayKey);
-    if (!existing) return;
-    setHours((prev) => prev.map((h) => (h.day_key === dayKey ? { ...h, ...patch } : h)));
-    const { error } = await supabase.from('shop_hours').update(patch).eq('id', existing.id);
-    if (error) {
-      setHours((prev) => prev.map((h) => (h.day_key === dayKey ? existing : h)));
-    }
-  }
-
-  const [repairingHours, setRepairingHours] = useState(false);
-  const [repairError, setRepairError] = useState('');
-
-  // Recovery path for a shop that ended up with zero hours rows -- possible
-  // for any shop created before create_shop_with_defaults() existed. Every
-  // day would otherwise show as permanently closed with no way to fix it.
-  async function repairMissingHours() {
-    setRepairingHours(true);
-    setRepairError('');
-    const { data, error } = await supabase.rpc('add_default_hours_if_missing', { p_shop_id: shop.id });
-    setRepairingHours(false);
-    if (error) {
-      setRepairError('Could not set up hours — try again in a moment.');
-      return;
-    }
-    if (data) setHours(data);
-  }
-
-  async function addBlockedDate() {
-    if (!newBlockedDate) return;
-    const { data, error } = await supabase
-      .from('blocked_dates')
-      .insert({ shop_id: shop.id, date: newBlockedDate })
-      .select()
-      .single();
-    if (!error) {
-      setBlockedDates((prev) => [...prev, data].sort((a, b) => a.date.localeCompare(b.date)));
-      setNewBlockedDate('');
+      if (current) {
+        setUser(data.user);
+        setLoading(false);
+      }
+    })().catch(() => {
+      if (current) {
+        setAlert('Не удалось загрузить кабинет. Проверьте подключение и настройки базы.');
+        setLoading(false);
+      }
+    });
+    return () => {
+      current = false;
+      generation.current++;
+    };
+  }, []);
+  useEffect(() => {
+    if (!shop) return;
+    const update = () => {
+      if (!document.hidden) fetchVisits(shop.id);
+    };
+    const timer = setInterval(update, 30000);
+    window.addEventListener('focus', update);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('focus', update);
+    };
+  }, [shop]);
+  async function save(action, success = 'Сохранено') {
+    if (lock.current) return false;
+    lock.current = true;
+    setSaving(true);
+    setAlert('');
+    setNote('');
+    try {
+      await action();
+      setNote(success);
+      return true;
+    } catch (err) {
+      setAlert(
+        err?.friendly || 'Не удалось сохранить. Проверьте данные и подключение, затем повторите.',
+      );
+      return false;
+    } finally {
+      setSaving(false);
+      lock.current = false;
     }
   }
-
-  async function removeBlockedDate(id) {
-    const { error } = await supabase.from('blocked_dates').delete().eq('id', id);
-    if (error) return;
-    setBlockedDates((prev) => prev.filter((b) => b.id !== id));
+  function invalid(friendly) {
+    throw { friendly };
   }
-
-  async function handleSignOut() {
-    await supabase.auth.signOut();
-    router.push('/login');
+  const updateDay = (day) =>
+    save(async () => {
+      const { closed, open_time, close_time, lunch_start, lunch_end } = day;
+      const result = unwrap(
+        await db
+          .from('shop_hours')
+          .update({ closed, open_time, close_time, lunch_start, lunch_end })
+          .eq('id', day.id)
+          .select()
+          .single(),
+      );
+      setHours((list) => list.map((h) => (h.id === day.id ? result : h)));
+    }, 'Часы сохранены. Существующие записи остались в расписании.');
+  const saveService = (payload, id) =>
+    save(async () => {
+      if (!payload.name) invalid('Укажите название услуги.');
+      const query = id
+        ? db.from('services').update(payload).eq('id', id)
+        : db.from('services').insert({ ...payload, shop_id: shop.id });
+      const row = unwrap(await query.select().single());
+      setServices((list) => (id ? list.map((s) => (s.id === id ? row : s)) : [...list, row]));
+      edit('');
+    });
+  const saveStaff = (payload, id) =>
+    save(
+      async () => {
+        if (!payload.name) invalid('Укажите имя мастера.');
+        if (payload.active && payload.service_ids?.length === 0)
+          invalid('Выберите услуги мастера или отключите запись.');
+        if (team.some((m) => m.id !== id && m.name.toLowerCase() === payload.name.toLowerCase()))
+          invalid('Укажите другое имя, чтобы клиенты различали мастеров.');
+        const query = id
+          ? db.from('staff').update(payload).eq('id', id)
+          : db.from('staff').insert({ ...payload, shop_id: shop.id });
+        const row = unwrap(await query.select().single());
+        setTeam((list) => (id ? list.map((m) => (m.id === id ? row : m)) : [...list, row]));
+        setPerson('');
+        if (!id) {
+          setShift(row.id);
+          const result = await db.from('shop_hours').select('*').eq('staff_id', row.id);
+          if (result.error) invalid('Мастер добавлен. Обновите страницу, чтобы увидеть график.');
+          setHours((list) => [...list, ...result.data]);
+        }
+      },
+      id
+        ? 'Мастер обновлён. Существующие записи сохраняют исходное имя.'
+        : 'Мастер добавлен. Проверьте график.',
+    );
+  const remove = (table, id, setter) =>
+    save(async () => {
+      unwrap(await db.from(table).delete().eq('id', id).select('id').single());
+      setter((list) => list.filter((x) => x.id !== id));
+    });
+  const signout = () =>
+    save(async () => {
+      const { error } = await db.auth.signOut({ scope: 'local' });
+      if (error) throw error;
+      window.location.replace('/login');
+    }, '');
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(url);
+      setNote('Ссылка скопирована');
+    } catch {
+      setAlert('Выделите и скопируйте ссылку вручную.');
+    }
   }
-
-  if (loading) {
-    return <div className="max-w-md mx-auto p-6 text-center text-ink-soft">Loading…</div>;
-  }
-
-  if (needsSetup) {
-    return <FinishSetup userId={userId} onDone={loadShopData} />;
-  }
-
-  const today = localDateStr(new Date());
-  const upcoming = bookings.filter((b) => b.booking_date >= today);
-
+  const shown = [
+    ...visits,
+    ...holds.map((h) => ({
+      ...h,
+      hold: true,
+      staff_name: team.find((m) => m.id === h.staff_id)?.name,
+    })),
+  ]
+    .sort((a, b) =>
+      (a.booking_date + a.booking_time).localeCompare(b.booking_date + b.booking_time),
+    )
+    .filter((b) => !specialist || b.staff_id === specialist)
+    .filter((b) =>
+      filter === 'cancelled'
+        ? b.cancelled_at
+        : !b.cancelled_at && (filter === 'today' ? b.booking_date === localDateStr() : isFuture(b)),
+    );
   return (
-    <div className="max-w-md mx-auto p-6 pb-16">
-      <div className="flex justify-between items-center mb-6">
-        <div>
-          <h1 className="font-display text-xl font-bold">{shop.name}</h1>
-          <p className="text-ink-soft text-sm capitalize">{shop.category.replace('_', ' ')}</p>
-        </div>
-        <button onClick={handleSignOut} className="text-sm text-ink-soft underline hover:text-ink transition-colors">
-          Sign out
+    <main className="owner">
+      <header className="between">
+        <Brand />
+        <button className="link" onClick={signout} disabled={saving}>
+          Выйти
         </button>
-      </div>
-
-      <div className="bg-paper-dim border border-line rounded-xl p-3 mb-6">
-        <p className="text-sm text-ink-soft mb-1">Your booking link</p>
-        <p className="font-mono text-sm break-all text-brass-dark">{origin}/{shop.slug}</p>
-      </div>
-
-      <h2 className="font-display font-semibold mb-3">Upcoming bookings</h2>
-      {upcoming.length === 0 ? (
-        <p className="text-ink-soft text-sm mb-6">No bookings yet.</p>
-      ) : (
-        <div className="space-y-2 mb-6">
-          {upcoming.map((b) => (
-            <BookingRow key={b.id} booking={b} onCancel={() => cancelBooking(b.id)} />
-          ))}
-        </div>
+      </header>
+      {alert && (
+        <p className="warning stickyMsg" role="alert">
+          {alert}
+        </p>
       )}
-
-      <h2 className="font-display font-semibold mb-3">Services</h2>
-      <div className="space-y-2 mb-3">
-        {services.map((s) => (
-          <div key={s.id} className="border border-line rounded-xl p-3 flex justify-between items-center gap-2 text-sm">
-            <span className="min-w-0">{s.name} · {s.duration_minutes} min · <span className="font-mono text-brass-dark">{s.price} ₸</span></span>
-            <button onClick={() => removeService(s.id)} className="text-rust text-xs underline shrink-0">
-              Remove
-            </button>
-          </div>
-        ))}
-      </div>
-      <form onSubmit={addService} className="border border-line rounded-xl p-3 space-y-2 mb-6">
-        <input
-          placeholder="Service name"
-          value={newServiceName}
-          onChange={(e) => setNewServiceName(e.target.value)}
-          className="border border-line rounded-lg p-2 w-full text-base bg-paper focus:outline-none focus:ring-2 focus:ring-brass/40 focus:border-brass"
-        />
-        <div className="flex gap-2">
-          <input
-            placeholder="Price ₸"
-            type="number"
-            value={newServicePrice}
-            onChange={(e) => setNewServicePrice(e.target.value)}
-            className="border border-line rounded-lg p-2 w-full text-base bg-paper focus:outline-none focus:ring-2 focus:ring-brass/40 focus:border-brass"
-          />
-          <input
-            placeholder="Minutes"
-            type="number"
-            value={newServiceDuration}
-            onChange={(e) => setNewServiceDuration(e.target.value)}
-            className="border border-line rounded-lg p-2 w-full text-base bg-paper focus:outline-none focus:ring-2 focus:ring-brass/40 focus:border-brass"
-          />
-        </div>
-        <button type="submit" className="w-full bg-ink text-paper rounded-lg py-2 text-sm font-medium hover:bg-brass-dark transition-colors">
-          Add service
+      {note && (
+        <p className="notice stickyMsg" role="status">
+          {note}
+        </p>
+      )}
+      {loading ? (
+        <p>Загружаем кабинет…</p>
+      ) : !user ? (
+        <button className="secondary" onClick={() => location.reload()}>
+          Повторить
         </button>
-      </form>
-
-      <h2 className="font-display font-semibold mb-3">Working hours</h2>
-      {hours.length === 0 ? (
-        <div className="border border-line rounded-xl p-4 mb-6 text-sm">
-          <p className="text-ink-soft mb-3">
-            Working hours aren't set up yet, so every day currently shows as closed
-            to customers.
-          </p>
-          <button
-            onClick={repairMissingHours}
-            disabled={repairingHours}
-            className="bg-ink text-paper rounded-lg px-4 py-2 text-sm font-medium hover:bg-brass-dark transition-colors disabled:opacity-30"
-          >
-            {repairingHours ? 'Setting up…' : 'Set up default hours'}
+      ) : !shop ? (
+        <form
+          className="booking-shell surface stack"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const values = new FormData(e.currentTarget);
+            save(async () => {
+              const result = await createShopForOwner({
+                name: values.get('name'),
+                category: values.get('category'),
+              });
+              if (result.error) throw result.error;
+              location.reload();
+            });
+          }}
+        >
+          <h1>Оформите страницу</h1>
+          <label>
+            Название
+            <input
+              name="name"
+              required
+              maxLength="80"
+              defaultValue={user.user_metadata?.shop_name || ''}
+            />
+          </label>
+          <label>
+            Категория
+            <select name="category" defaultValue={user.user_metadata?.category}>
+              {Object.entries(categories).map(([value, name]) => (
+                <option key={value} value={value}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button className="primary" disabled={saving}>
+            Создать страницу
           </button>
-          {repairError && <p className="text-rust text-xs mt-2">{repairError}</p>}
-        </div>
+        </form>
       ) : (
-      <div className="border border-line rounded-xl divide-y divide-line mb-6">
-        {DAY_KEYS.map((dayKey) => {
-          const h = hours.find((x) => x.day_key === dayKey);
-          if (!h) return null;
-          return (
-            <div key={dayKey} className="p-3">
-              <div className="flex items-center justify-between mb-2">
-                <span className="text-sm font-medium">{DAY_LABELS[dayKey]}</span>
-                <button
-                  onClick={() => updateHour(dayKey, { closed: !h.closed })}
-                  className={`text-xs px-2.5 py-1 rounded-full font-medium ${
-                    h.closed ? 'bg-paper-dim text-ink-soft' : 'bg-moss/10 text-moss'
-                  }`}
-                >
-                  {h.closed ? 'Closed' : 'Open'}
+        <div className="ownerGrid">
+          <aside className="stack">
+            <h1>{shop.name}</h1>
+            {!publicIntakeReady() && (
+              <p className="warning">Запись закрыта до заполнения сведений об обработке данных.</p>
+            )}
+            <div className="stack share">
+              <b>
+                {publicIntakeReady() &&
+                shop.taking_bookings &&
+                team.some(
+                  (m) =>
+                    m.active &&
+                    services.some((s) => !m.service_ids || m.service_ids.includes(s.id)),
+                )
+                  ? 'Страница записи'
+                  : 'Запись закрыта'}
+              </b>
+              <a href={url} target="_blank" rel="noreferrer">
+                {url}
+              </a>
+              {services.length ? (
+                <button className="secondary wide" onClick={copy}>
+                  Скопировать ссылку
                 </button>
-              </div>
-              {!h.closed && (
-                <>
-                  <div className="flex items-center gap-2 text-sm mb-2">
-                    <input
-                      type="time"
-                      value={h.open_time || ''}
-                      onChange={(e) => updateHour(dayKey, { open_time: e.target.value })}
-                      className="border border-line rounded-lg p-2 flex-1 min-w-0 text-base bg-paper focus:outline-none focus:ring-2 focus:ring-brass/40 focus:border-brass"
-                    />
-                    <span className="text-ink-soft">–</span>
-                    <input
-                      type="time"
-                      value={h.close_time || ''}
-                      onChange={(e) => updateHour(dayKey, { close_time: e.target.value })}
-                      className="border border-line rounded-lg p-2 flex-1 min-w-0 text-base bg-paper focus:outline-none focus:ring-2 focus:ring-brass/40 focus:border-brass"
-                    />
-                  </div>
-                  <label className="flex items-center gap-2 text-xs text-ink-soft">
-                    <input
-                      type="checkbox"
-                      checked={!!h.lunch_start}
-                      onChange={(e) =>
-                        updateHour(
-                          dayKey,
-                          e.target.checked
-                            ? { lunch_start: '13:00', lunch_end: '14:00' }
-                            : { lunch_start: null, lunch_end: null }
-                        )
-                      }
-                      className="accent-brass"
-                    />
-                    Lunch break{h.lunch_start ? ` · ${h.lunch_start}–${h.lunch_end}` : ''}
-                  </label>
-                </>
+              ) : (
+                <button className="secondary wide" onClick={() => setTab(1)}>
+                  Добавить первую услугу
+                </button>
+              )}
+              {team.some((m) => m.name === 'Мастер 1') && (
+                <button className="link" onClick={() => setTab(4)}>
+                  Указать имя мастера
+                </button>
+              )}
+              {(!shop.address || !shop.contact_phone) && (
+                <button className="link" onClick={() => setTab(3)}>
+                  Добавить контакты
+                </button>
               )}
             </div>
-          );
-        })}
-      </div>
-      )}
+            <nav className="tabs">
+              {['Записи', 'Услуги', 'График', 'Профиль', 'Команда'].map((n, i) => (
+                <button
+                  key={n}
+                  aria-pressed={tab === i}
+                  onClick={() => {
+                    setTab(i);
+                    setNote('');
+                    setAlert('');
+                  }}
+                >
+                  {n}
+                </button>
+              ))}
+            </nav>
+          </aside>
+          <div className="surface stack">
+            {tab === 0 && (
+              <>
+                <div className="between">
+                  <h2>Записи</h2>
+                  <button className="link" onClick={() => fetchVisits(shop.id)}>
+                    Обновить
+                  </button>
+                </div>
+                <p>
+                  Время Астаны · Обновление каждые 30 секунд, пока кабинет открыт.{' '}
+                  {updated && 'Последняя проверка в ' + updated + '.'}
+                </p>
+                <label>
+                  Мастер
+                  <select value={specialist} onChange={(e) => setSpecialist(e.target.value)}>
+                    <option value="">Вся команда</option>
+                    {team.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Показать
+                  <select value={filter} onChange={(e) => setFilter(e.target.value)}>
+                    <option value="upcoming">Предстоящие</option>
+                    <option value="today">Сегодня</option>
+                    <option value="cancelled">Отменённые с сегодняшнего дня</option>
+                  </select>
+                </label>
+                {failed ? (
+                  <p role="alert" className="warning">
+                    Не удалось проверить расписание. Обновите его перед изменениями.
+                  </p>
+                ) : shown.length === 0 ? (
+                  <p>Здесь пока нет записей.</p>
+                ) : (
+                  shown.map((b) =>
+                    b.hold ? (
+                      <article className="panelLine stack" key={b.id}>
+                        <h3>
+                          {b.booking_time} · {dateLabel(b.booking_date)}
+                        </h3>
+                        <p>
+                          Мастер · <b>{b.staff_name}</b>
+                        </p>
+                        <p>Занято вручную · {b.duration_minutes} мин</p>
+                        <button
+                          className="link"
+                          onClick={() => {
+                            setShift(b.staff_id);
+                            setTab(2);
+                          }}
+                        >
+                          Перейти к графику
+                        </button>
+                      </article>
+                    ) : (
+                      <Visit
+                        key={b.id}
+                        booking={b}
+                        shop={shop}
+                        saving={saving}
+                        cancel={() =>
+                          save(async () => {
+                            if (
+                              !unwrap(
+                                await db.rpc('cancel_appointment', {
+                                  p_shop_id: shop.id,
+                                  p_booking_id: b.id,
+                                }),
+                              )
+                            )
+                              invalid('Не удалось отменить. Проверьте время визита.');
+                            setFilter('cancelled');
+                            await fetchVisits(shop.id);
+                          }, 'Запись отменена. Свяжитесь с клиентом.')
+                        }
+                      />
+                    ),
+                  )
+                )}
+              </>
+            )}
+            {tab === 1 && (
+              <>
+                <h2>Услуги и цены</h2>
+                {services.map((s) =>
+                  editing === s.id ? (
+                    <ServiceForm
+                      key={s.id}
+                      initial={s}
+                      cancel={() => edit('')}
+                      saving={saving}
+                      save={(payload) => saveService(payload, s.id)}
+                    />
+                  ) : (
+                    <div key={s.id} className="panelLine between wrap">
+                      <div>
+                        <b>{s.name}</b>
+                        <p>
+                          {money(s.price)} · {s.duration_minutes} мин
+                        </p>
+                      </div>
+                      <div className="inlineBtns">
+                        <button className="link" onClick={() => edit(s.id)}>
+                          Изменить
+                        </button>
+                        <button
+                          className="danger"
+                          disabled={saving}
+                          onClick={() => {
+                            if (confirm('Убрать услугу из списка? Существующие записи сохранятся.'))
+                              remove('services', s.id, setServices);
+                          }}
+                        >
+                          Убрать
+                        </button>
+                      </div>
+                    </div>
+                  ),
+                )}
+                {!editing && (
+                  <ServiceForm saving={saving} save={(payload) => saveService(payload)} />
+                )}
+              </>
+            )}
+            {tab === 4 && (
+              <>
+                <h2>Команда</h2>
+                <p>
+                  Укажите имена, которые увидят клиенты. Сначала настройте график нового мастера,
+                  затем включите запись. Если её выключить, назначенные визиты сохранятся.
+                </p>
+                {team.map((m) =>
+                  person === m.id ? (
+                    <SpecialistForm
+                      key={m.id}
+                      person={m}
+                      services={services}
+                      save={(data) => saveStaff(data, m.id)}
+                      saving={saving}
+                      cancel={() => setPerson('')}
+                    />
+                  ) : (
+                    <article className="panelLine stack" key={m.id}>
+                      <div className="between">
+                        <h3>{m.name}</h3>
+                        <span>{m.active ? 'Принимает записи' : 'На паузе'}</span>
+                      </div>
+                      <p>
+                        {m.service_ids === null
+                          ? 'Все услуги'
+                          : services
+                              .filter((s) => m.service_ids.includes(s.id))
+                              .map((s) => s.name)
+                              .join(', ') || 'Нет услуг'}
+                      </p>
+                      <div className="inlineBtns">
+                        <button className="secondary" onClick={() => setPerson(m.id)}>
+                          Изменить мастера
+                        </button>
+                        <button
+                          className="link"
+                          onClick={() => {
+                            setShift(m.id);
+                            setTab(2);
+                          }}
+                        >
+                          График
+                        </button>
+                      </div>
+                    </article>
+                  ),
+                )}
+                {!person && (
+                  <>
+                    <h3>Новый мастер</h3>
+                    <p>
+                      Для начала скопируем недельный график первого мастера. Дальше расписания
+                      независимы.
+                    </p>
+                    <SpecialistForm
+                      services={services}
+                      save={(data) => saveStaff(data)}
+                      saving={saving}
+                    />
+                  </>
+                )}
+              </>
+            )}
 
-      <h2 className="font-display font-semibold mb-3">Days off</h2>
-      <div className="space-y-2 mb-3">
-        {blockedDates.length === 0 && <p className="text-ink-soft text-sm">No days blocked.</p>}
-        {blockedDates.map((b) => (
-          <div key={b.id} className="border border-line rounded-xl p-3 flex justify-between items-center text-sm">
-            <span className="font-mono">{b.date}</span>
-            <button onClick={() => removeBlockedDate(b.id)} className="text-rust text-xs underline">
-              Remove
-            </button>
+            {tab === 2 && (
+              <>
+                <h2>График мастера</h2>
+                <label>
+                  Мастер
+                  <select value={shift} onChange={(e) => setShift(e.target.value)}>
+                    {team.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <h2>Занять время</h2>
+                <p>
+                  Закройте время для записи по телефону или визита без записи. Клиентские данные не
+                  нужны.
+                </p>
+                <form
+                  className="ticket stack"
+                  key={shift}
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const f = new FormData(e.currentTarget);
+                    save(async () => {
+                      const start = f.get('start'),
+                        end = f.get('end');
+                      if (end <= start) invalid('Конец должен быть позже начала.');
+                      const payload = {
+                        shop_id: shop.id,
+                        staff_id: shift,
+                        booking_date: f.get('date'),
+                        booking_time: start,
+                        duration_minutes: toMinutes(end) - toMinutes(start),
+                      };
+                      const { data, error } = await db
+                        .from('staff_holds')
+                        .insert(payload)
+                        .select()
+                        .single();
+                      if (error?.message?.includes('slot_taken'))
+                        invalid('Время уже занято. Проверьте записи мастера.');
+                      if (error || !data) throw Error();
+                      await fetchVisits(shop.id);
+                    }, 'Время закрыто для онлайн-записи.');
+                  }}
+                >
+                  <label>
+                    День
+                    <input
+                      type="date"
+                      name="date"
+                      required
+                      min={localDateStr()}
+                      max={addDays(localDateStr(), 60)}
+                      defaultValue={localDateStr()}
+                    />
+                  </label>
+                  <div className="pair">
+                    <label>
+                      С<input type="time" name="start" required />
+                    </label>
+                    <label>
+                      До
+                      <input type="time" name="end" required />
+                    </label>
+                  </div>
+                  <button className="secondary" disabled={saving}>
+                    Занять время
+                  </button>
+                </form>
+                {holds
+                  .filter((b) => b.staff_id === shift)
+                  .map((b) => (
+                    <div className="between" key={b.id}>
+                      <span>
+                        {dateLabel(b.booking_date)} · {b.booking_time} · {b.duration_minutes} мин
+                      </span>
+                      <button
+                        className="link"
+                        disabled={saving}
+                        onClick={() => {
+                          if (confirm('Снова открыть это время для записи?'))
+                            remove('staff_holds', b.id, setHolds);
+                        }}
+                      >
+                        Освободить
+                      </button>
+                    </div>
+                  ))}
+
+                <h2>Выходные и отпуска</h2>
+                <p>
+                  Изменения действуют для новых записей. Сначала согласуйте перенос уже назначенных
+                  визитов.
+                </p>
+                <form
+                  className="inlineBtns"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const date = new FormData(e.currentTarget).get('date');
+                    save(async () => {
+                      if (blocked.some((b) => b.staff_id === shift && b.date === date))
+                        invalid('Дата уже закрыта.');
+                      if (
+                        visits.some(
+                          (b) =>
+                            b.staff_id === shift &&
+                            !b.cancelled_at &&
+                            isFuture(b) &&
+                            b.booking_date === date,
+                        )
+                      )
+                        invalid('На эту дату уже есть записи. Сначала перенесите их.');
+                      const row = unwrap(
+                        await db
+                          .from('blocked_dates')
+                          .insert({ shop_id: shop.id, staff_id: shift, date })
+                          .select()
+                          .single(),
+                      );
+                      setBlocked((list) =>
+                        [...list, row].sort((a, b) => a.date.localeCompare(b.date)),
+                      );
+                    });
+                  }}
+                >
+                  <label>
+                    Дата
+                    <input
+                      type="date"
+                      required
+                      name="date"
+                      min={localDateStr()}
+                      max={addDays(localDateStr(), 60)}
+                    />
+                  </label>
+                  <button className="secondary" disabled={saving || failed}>
+                    Закрыть день
+                  </button>
+                </form>
+                {blocked
+                  .filter((b) => b.staff_id === shift)
+                  .map((b) => (
+                    <div key={b.id} className="between">
+                      <span>{dateLabel(b.date)}</span>
+                      <button
+                        disabled={saving}
+                        className="link"
+                        onClick={() => remove('blocked_dates', b.id, setBlocked)}
+                      >
+                        Убрать
+                      </button>
+                    </div>
+                  ))}
+                <h2>Часы работы</h2>
+                <p>Время Астаны · Сохраняйте каждый день отдельно.</p>
+                {hours.filter((h) => h.staff_id === shift).length < 7 && (
+                  <button
+                    className="secondary"
+                    disabled={saving}
+                    onClick={() =>
+                      save(async () => {
+                        const missing = Object.keys(week).filter(
+                          (day_key) =>
+                            !hours.some((h) => h.staff_id === shift && h.day_key === day_key),
+                        );
+                        const rows = unwrap(
+                          await db
+                            .from('shop_hours')
+                            .insert(
+                              missing.map((day_key) => ({
+                                shop_id: shop.id,
+                                staff_id: shift,
+                                day_key,
+                                closed: true,
+                                open_time: '10:00',
+                                close_time: '19:00',
+                              })),
+                            )
+                            .select(),
+                        );
+                        setHours((list) => [...list, ...rows]);
+                      })
+                    }
+                  >
+                    Добавить недостающие дни как выходные
+                  </button>
+                )}
+                {Object.keys(week)
+                  .map((key) => hours.find((h) => h.staff_id === shift && h.day_key === key))
+                  .filter(Boolean)
+                  .map((h) => (
+                    <Hours key={h.id} item={h} save={updateDay} saving={saving} />
+                  ))}
+              </>
+            )}
+            {tab === 3 && (
+              <form
+                className="stack"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const f = new FormData(e.currentTarget);
+                  save(async () => {
+                    const name = f.get('name').trim(),
+                      phone = f.get('phone').trim();
+                    if (!name || (phone && !phoneNumber(phone)))
+                      invalid('Проверьте название и номер телефона.');
+                    const payload = {
+                      name,
+                      address: f.get('address').trim() || null,
+                      contact_phone: phone ? phoneNumber(phone) : null,
+                      taking_bookings: f.has('active'),
+                    };
+                    setShop(
+                      unwrap(
+                        await db.from('shops').update(payload).eq('id', shop.id).select().single(),
+                      ),
+                    );
+                  });
+                }}
+              >
+                <h2>Публичная страница</h2>
+                <p>
+                  Эти сведения видны всем, у кого есть ссылка. При отключении записи действующие
+                  визиты сохраняются.
+                </p>
+                <label>
+                  Название
+                  <input name="name" required maxLength={80} defaultValue={shop.name} />
+                </label>
+                <label>
+                  Адрес или место встречи
+                  <input name="address" maxLength={180} defaultValue={shop.address || ''} />
+                </label>
+                <label>
+                  Телефон для клиентов
+                  <input
+                    type="tel"
+                    name="phone"
+                    maxLength={24}
+                    defaultValue={shop.contact_phone || ''}
+                    placeholder="+7 700 000 00 00"
+                  />
+                </label>
+                <label className="check">
+                  <input type="checkbox" name="active" defaultChecked={shop.taking_bookings} />
+                  Принимать новые записи
+                </label>
+                <button disabled={saving} className="primary">
+                  Сохранить профиль
+                </button>
+              </form>
+            )}
           </div>
-        ))}
-      </div>
-      <div className="flex gap-2">
-        <input
-          type="date"
-          value={newBlockedDate}
-          onChange={(e) => setNewBlockedDate(e.target.value)}
-          className="border border-line rounded-lg p-2 flex-1 min-w-0 text-base bg-paper focus:outline-none focus:ring-2 focus:ring-brass/40 focus:border-brass"
-        />
-        <button onClick={addBlockedDate} className="bg-ink text-paper rounded-lg px-4 text-sm font-medium shrink-0 hover:bg-brass-dark transition-colors">
-          Block
-        </button>
-      </div>
-    </div>
+        </div>
+      )}
+      <footer>
+        <a href="/privacy">Конфиденциальность</a>
+      </footer>
+    </main>
   );
 }

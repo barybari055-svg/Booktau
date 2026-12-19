@@ -1,6 +1,12 @@
 # Architecture & Engineering Decisions
 
-A running log for portfolio and team context. Real problems, real tradeoffs.
+## Multi-specialist pilot
+
+Migration 004 supersedes the RPC names in ADR-001. The owner manages one salon, with independent shifts and time off per specialist. A per-shop transaction lock serializes final writes while overlap checks look at one staff member. A second lock serializes the phone quota. Quotas are 20 per shop and 5 per normalized phone in 10 minutes, including cancelled records.
+
+The public client reads a profile by slug, active staff and public schedules. `booked_on` returns only occupied intervals for one specialist and date. `reserve_appointment` validates the quoted service, the staff member and the current schedule at write time. A random UUID identifies the request and authorizes the matching receipt and cancellation. The browser places it in the URL fragment. Keep links out of analytics and logs. The RPCs never return client names or phone numbers to guests.
+
+The following entries describe earlier work. Treat storage and privacy review as launch blockers for real data. See the [pilot checklist](PILOT.md).
 
 ---
 
