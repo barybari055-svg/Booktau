@@ -22,4 +22,4 @@ insert into services (id, shop_id, name, price, duration_minutes) values
   ('d2d2d2d2-d2d2-d2d2-d2d2-d2d2d2d2d2d2', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'Shave', 3000, 15);
 
 insert into blocked_dates (shop_id, date) values
-  ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', '2026-12-25');
+  ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', (now() at time zone 'Asia/Almaty')::date + 2);

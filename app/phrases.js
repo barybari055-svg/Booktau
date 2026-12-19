@@ -1,0 +1,121 @@
+// Russian, Kazakh and English. Shop-entered service names stay in the owner's language.
+const labels = {
+  staff: ['Выберите мастера', 'Шеберді таңдаңыз', 'Choose a specialist'],
+  staffChanged: [
+    'График или состав мастеров изменился. Обновите страницу.',
+    'Кесте немесе шеберлер тізімі өзгерді. Бетті жаңартыңыз.',
+    'The team or schedule changed. Refresh the page.',
+  ],
+  service: ['Выберите услугу', 'Қызметті таңдаңыз', 'Choose a service'],
+  date: ['Дата и время', 'Күн мен уақыт', 'Date and time'],
+  time: ['Свободное время', 'Бос уақыт', 'Available times'],
+  details: ['Ваши данные', 'Сіздің деректеріңіз', 'Your details'],
+  minute: ['мин', 'мин', 'min'],
+  today: ['Сегодня', 'Бүгін', 'Today'],
+  tomorrow: ['Завтра', 'Ертең', 'Tomorrow'],
+  back: ['Назад', 'Артқа', 'Back'],
+  change: ['Изменить', 'Өзгерту', 'Change'],
+  when: ['Время Астаны · UTC+5', 'Астана уақыты · UTC+5', 'Kazakhstan time · UTC+5'],
+  name: ['Имя', 'Аты-жөніңіз', 'Name'],
+  number: ['Телефон', 'Телефон', 'Phone'],
+  submit: ['Подтвердить запись', 'Жазылуды растау', 'Confirm booking'],
+  retry: ['Повторить', 'Қайталау', 'Try again'],
+  booked: ['Вы записаны', 'Сіз жазылдыңыз', 'Booking confirmed'],
+  cancelled: ['Запись отменена', 'Жазылу тоқтатылды', 'Booking cancelled'],
+  receipt: [
+    'Сохраните личную ссылку для проверки или отмены записи. Не передавайте её другим.',
+    'Жазбаны тексеру немесе тоқтату үшін жеке сілтемені сақтап, оны ешкімге бермеңіз.',
+    'Keep the private link to check or cancel this booking. Do not share it.',
+  ],
+  copy: ['Скопировать личную ссылку', 'Жеке сілтемені көшіру', 'Copy private link'],
+  copied: ['Ссылка скопирована', 'Сілтеме көшірілді', 'Link copied'],
+  calendar: ['В календарь', 'Күнтізбеге қосу', 'Add to calendar'],
+  cancel: ['Отменить запись', 'Жазылуды тоқтату', 'Cancel booking'],
+  sure: ['Освободить это время?', 'Осы уақытты босатасыз ба?', 'Release your appointment time?'],
+  yes: ['Да, отменить', 'Иә, тоқтату', 'Yes, cancel'],
+  keep: ['Оставить', 'Сақтау', 'Keep booking'],
+  new: ['Записаться снова', 'Қайта жазылу', 'Book again'],
+  working: ['Подождите…', 'Күте тұрыңыз…', 'Please wait…'],
+  noTimes: [
+    'Нет свободного времени. Выберите другую дату.',
+    'Бос уақыт жоқ. Басқа күнді таңдаңыз.',
+    'No openings. Choose another day.',
+  ],
+  noServices: [
+    'Онлайн-запись временно закрыта.',
+    'Онлайн жазылу уақытша жабық.',
+    'Online booking is currently closed.',
+  ],
+  notFound: [
+    'Проверьте ссылку на запись.',
+    'Жазылу сілтемесін тексеріңіз.',
+    'Check your booking link.',
+  ],
+  offline: [
+    'Не удалось загрузить данные. Проверьте подключение.',
+    'Деректер жүктелмеді. Байланысты тексеріңіз.',
+    'Could not load the schedule. Check your connection.',
+  ],
+  uncertain: [
+    'Подтверждение не получено. Повторите отправку с теми же данными или проверьте запись по ссылке ниже.',
+    'Растау алынбады. Деректерді өзгертпей қайталаңыз немесе төмендегі сілтеме арқылы тексеріңіз.',
+    'No confirmation received. Retry with the same details or check your booking below.',
+  ],
+  verify: ['Проверить запись', 'Жазбаны тексеру', 'Check booking'],
+  lost: [
+    'Время недоступно. Выберите другое.',
+    'Бұл уақыт бос емес. Басқа уақытты таңдаңыз.',
+    'That time is no longer available. Choose another.',
+  ],
+  limited: [
+    'Слишком много заявок. Попробуйте через 10 минут.',
+    'Сұрау көп. 10 минуттан соң қайталаңыз.',
+    'Too many attempts. Try again in 10 minutes.',
+  ],
+  invalid: [
+    'Укажите имя и номер Казахстана с кодом +7.',
+    'Атыңыз бен +7 кодты Қазақстан нөмірін енгізіңіз.',
+    'Enter your name and a Kazakhstan phone number starting with +7.',
+  ],
+  changed: [
+    'Услуга изменилась. Обновите страницу и проверьте цену.',
+    'Қызмет өзгерді. Бетті жаңартып, бағасын тексеріңіз.',
+    'The service changed. Refresh to review the new details.',
+  ],
+  failed: [
+    'Не удалось отменить. Проверьте статус или свяжитесь с мастером.',
+    'Тоқтату мүмкін болмады. Мәртебесін тексеріңіз немесе шеберге хабарласыңыз.',
+    'Could not cancel. Check the status or contact the shop.',
+  ],
+  consent: [
+    'Согласен на обработку имени, телефона и деталей записи для организации визита.',
+    'Қабылдауды ұйымдастыру үшін атымды, телефонымды және жазба деректерін өңдеуге келісемін.',
+    'I agree to my name, phone and appointment details being processed to arrange this visit.',
+  ],
+  privacy: ['Конфиденциальность', 'Құпиялық', 'Privacy'],
+  demo: [
+    'Демо · Только в этом браузере. Реальной записи нет.',
+    'Демо · Тек осы браузерде. Нақты жазба жасалмайды.',
+    'Demo · This browser only. No real appointment.',
+  ],
+  demoOwner: ['Посмотреть со стороны мастера', 'Шебер ретінде көру', 'View as shop owner'],
+  demoSubmit: ['Создать пробную запись', 'Сынақ жазбасын жасау', 'Create test booking'],
+  demoDone: ['Пробная запись создана', 'Сынақ жазбасы жасалды', 'Test booking saved'],
+  demoContact: [
+    'Для пробы используются вымышленные данные.',
+    'Сынақ үшін ойдан шығарылған деректер қолданылады.',
+    'This demo uses fictional details.',
+  ],
+  disabled: [
+    'Онлайн-запись ещё не настроена.',
+    'Онлайн жазылу әлі бапталмаған.',
+    'Online booking is not set up yet.',
+  ],
+};
+export const languages = ['ru', 'kk', 'en'];
+export const phrases = Object.fromEntries(
+  languages.map((lang, i) => [
+    lang,
+    Object.fromEntries(Object.entries(labels).map(([k, v]) => [k, v[i]])),
+  ]),
+);
